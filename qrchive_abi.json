@@ -1,0 +1,6 @@
+[
+  "function sendWithReceipt(address recipient, uint8 style) payable returns (uint256)",
+  "function getReceipt(uint256 receiptId) view returns (string)",
+  "function getReceiptCount() view returns (uint256)",
+  "function getReceiptData(uint256 receiptId) view returns (tuple(address from, address to, uint256 value, uint256 timestamp, uint8 style, uint256 blockNumber))"
+]

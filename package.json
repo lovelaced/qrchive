@@ -1,0 +1,19 @@
+{
+  "name": "qrchive-deployment",
+  "version": "1.0.0",
+  "description": "Deployment scripts for qrchive verified transfer receipt contract",
+  "main": "deploy_qrchive_paseo.ts",
+  "scripts": {
+    "deploy:paseo": "ts-node deploy_qrchive_paseo.ts",
+    "build-contract": "./build.sh"
+  },
+  "dependencies": {
+    "ethers": "^6.13.2",
+    "dotenv": "^16.4.5"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.10",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.5.3"
+  }
+}
