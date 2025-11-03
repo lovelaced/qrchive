@@ -19,6 +19,7 @@ const PREFIX_RECEIPT_VALUE: u8 = 4;
 const PREFIX_RECEIPT_TIMESTAMP: u8 = 5;
 const PREFIX_RECEIPT_STYLE: u8 = 6;
 const PREFIX_RECEIPT_BLOCK: u8 = 7;
+const PREFIX_RECEIPT_BALANCE: u8 = 8;
 
 // Function selectors
 const SELECTOR_SEND_WITH_RECEIPT: [u8; 4] = [0xac, 0x3c, 0x19, 0x97]; // sendWithReceipt(address,uint8)
@@ -78,6 +79,13 @@ fn get_receipt_style_key(receipt_id: u32) -> [u8; 32] {
 fn get_receipt_block_key(receipt_id: u32) -> [u8; 32] {
     let mut key = [0u8; 32];
     key[0] = PREFIX_RECEIPT_BLOCK;
+    key[1..5].copy_from_slice(&receipt_id.to_le_bytes());
+    key
+}
+
+fn get_receipt_balance_key(receipt_id: u32) -> [u8; 32] {
+    let mut key = [0u8; 32];
+    key[0] = PREFIX_RECEIPT_BALANCE;
     key[1..5].copy_from_slice(&receipt_id.to_le_bytes());
     key
 }
@@ -297,18 +305,28 @@ fn render_qr_as_svg(qr: &QrCode) -> String {
     svg
 }
 
-// Generate seed hash from receipt data
-fn generate_seed(from: &[u8; 20], to: &[u8; 20], value: u128, timestamp: u64) -> [u8; 32] {
-    let mut data = [0u8; 68];
+// Generate seed hash with maximum entropy
+fn generate_seed(from: &[u8; 20], to: &[u8; 20], value: u128, timestamp: u64, balance: u128, receipt_id: u32, block_number: u64) -> [u8; 32] {
+    let mut data = [0u8; 96]; // Maximum entropy sources
     data[0..20].copy_from_slice(from);
     data[20..40].copy_from_slice(to);
     data[40..56].copy_from_slice(&value.to_le_bytes());
     data[56..64].copy_from_slice(&timestamp.to_le_bytes());
-    data[64..68].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef]); // Salt
+    data[64..80].copy_from_slice(&balance.to_le_bytes());
+    data[80..84].copy_from_slice(&receipt_id.to_le_bytes());
+    data[84..92].copy_from_slice(&block_number.to_le_bytes());
+    data[92..96].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef]); // Salt
 
     let mut hash = [0u8; 32];
     api::hash_keccak_256(&data, &mut hash);
     hash
+}
+
+// Get a larger random number from seed for more variation
+fn get_param_u16(seed: &[u8; 32], offset: usize) -> u16 {
+    let idx1 = offset % 32;
+    let idx2 = (offset + 1) % 32;
+    u16::from_le_bytes([seed[idx1], seed[idx2]])
 }
 
 // Extract visual parameters from seed hash
@@ -452,34 +470,65 @@ fn generate_geometric_art(_seed: &[u8; 32], _value: u128) -> String {
     String::new()
 }
 
-fn generate_minimal_art(_seed: &[u8; 32], _value: u128) -> String {
+fn generate_minimal_art(seed: &[u8; 32], _value: u128) -> String {
     let mut svg = String::new();
 
     // Scandinavian/Apple minimal style - generous whitespace, single accent color
     svg.push_str("<rect width='600' height='400' fill='#f0efef'/>");
 
-    // Subtle top accent bar (Apple-style)
-    svg.push_str("<rect x='0' y='0' width='600' height='4' fill='#2563eb'/>");
+    // Subtle top accent bar - width varies dramatically
+    let bar_width = (get_param_u16(seed, 0) % 400) + 100;
+    svg.push_str("<rect x='0' y='0' width='");
+    svg.push_str(&u128_to_string(bar_width as u128));
+    svg.push_str("' height='4' fill='#2563eb'/>");
 
-    // Single vertical accent line (Scandinavian influence)
-    svg.push_str("<rect x='30' y='30' width='2' height='340' fill='#2563eb' opacity='0.15'/>");
+    // Multiple vertical lines with varying positions
+    let line_count = (get_param_u8(seed, 2) % 3) + 1;
+    for i in 0..line_count {
+        let x_pos = (get_param_u16(seed, 3 + i as usize * 2) % 540) + 30;
+        svg.push_str("<rect x='");
+        svg.push_str(&u128_to_string(x_pos as u128));
+        svg.push_str("' y='30' width='2' height='340' fill='#2563eb' opacity='0.15'/>");
+    }
 
-    // Minimal geometric accent (single circle)
-    svg.push_str("<circle cx='500' cy='80' r='60' fill='none' stroke='#2563eb' stroke-width='0.5' opacity='0.1'/>");
-    svg.push_str("<circle cx='500' cy='80' r='50' fill='none' stroke='#2563eb' stroke-width='1' opacity='0.15'/>");
+    // Circles - positions and sizes vary widely
+    let circle_count = (get_param_u8(seed, 10) % 3) + 1;
+    for i in 0..circle_count {
+        let cx = (get_param_u16(seed, 11 + i as usize * 4) % 500) + 50;
+        let cy = (get_param_u16(seed, 12 + i as usize * 4) % 300) + 50;
+        let r = (get_param_u16(seed, 13 + i as usize * 4) % 40) + 30;
 
-    // Ultra-minimal corner mark
-    svg.push_str("<path d='M 570 30 L 570 50' stroke='#2563eb' stroke-width='1.5' opacity='0.2'/>");
-    svg.push_str("<path d='M 550 30 L 570 30' stroke='#2563eb' stroke-width='1.5' opacity='0.2'/>");
+        svg.push_str("<circle cx='");
+        svg.push_str(&u128_to_string(cx as u128));
+        svg.push_str("' cy='");
+        svg.push_str(&u128_to_string(cy as u128));
+        svg.push_str("' r='");
+        svg.push_str(&u128_to_string(r as u128));
+        svg.push_str("' fill='none' stroke='#2563eb' stroke-width='1' opacity='0.1'/>");
+    }
+
+    // Corner marks in random corners
+    let corner_bits = get_param_u8(seed, 20);
+    if corner_bits & 0x01 != 0 {
+        svg.push_str("<path d='M 570 30 L 570 50 M 550 30 L 570 30' stroke='#2563eb' stroke-width='1.5' opacity='0.2'/>");
+    }
+    if corner_bits & 0x02 != 0 {
+        svg.push_str("<path d='M 30 30 L 30 50 M 30 30 L 50 30' stroke='#2563eb' stroke-width='1.5' opacity='0.2'/>");
+    }
+    if corner_bits & 0x04 != 0 {
+        svg.push_str("<path d='M 570 370 L 570 350 M 550 370 L 570 370' stroke='#2563eb' stroke-width='1.5' opacity='0.2'/>");
+    }
+    if corner_bits & 0x08 != 0 {
+        svg.push_str("<path d='M 30 370 L 30 350 M 30 370 L 50 370' stroke='#2563eb' stroke-width='1.5' opacity='0.2'/>");
+    }
 
     svg
 }
 
-fn generate_organic_art(_seed: &[u8; 32], _value: u128) -> String {
+fn generate_organic_art(seed: &[u8; 32], _value: u128) -> String {
     let mut svg = String::new();
 
     // Eco-friendly/natural style - earth tones, organic shapes
-    // Warm cream background
     svg.push_str("<rect width='600' height='400' fill='#E7E4D2'/>");
 
     // Subtle texture (recycled paper effect)
@@ -488,25 +537,62 @@ fn generate_organic_art(_seed: &[u8; 32], _value: u128) -> String {
     svg.push_str("<circle cx='2' cy='2' r='0.5' fill='#d4c5a9' opacity='0.2'/>");
     svg.push_str("</pattern></defs>");
 
-    // Organic flowing curves (leaf/branch inspired)
-    svg.push_str("<path d='M 50 100 Q 150 80 250 120 T 450 100' stroke='#697C5E' stroke-width='2' fill='none' opacity='0.2'/>");
-    svg.push_str("<path d='M 50 150 Q 200 130 350 160 T 550 150' stroke='#99AA76' stroke-width='1.5' fill='none' opacity='0.25'/>");
+    // Multiple organic flowing curves - dramatically different positions
+    let curve_count = (get_param_u8(seed, 0) % 3) + 2;
+    for i in 0..curve_count {
+        let y = (get_param_u16(seed, 1 + i as usize * 2) % 250) as u32 + 50;
+        let height_var = (get_param_u16(seed, 2 + i as usize * 2) % 60) as u32 + 20;
 
-    // Leaf-inspired decorative elements
-    svg.push_str("<ellipse cx='500' cy='100' rx='40' ry='20' fill='#99AA76' opacity='0.1' transform='rotate(30 500 100)'/>");
-    svg.push_str("<ellipse cx='100' cy='280' rx='30' ry='15' fill='#697C5E' opacity='0.12' transform='rotate(-20 100 280)'/>");
+        svg.push_str("<path d='M 50 ");
+        svg.push_str(&u128_to_string(y as u128));
+        svg.push_str(" Q 200 ");
+        svg.push_str(&u128_to_string((y as i32 - height_var as i32).max(30) as u128));
+        svg.push_str(" 350 ");
+        svg.push_str(&u128_to_string((y + height_var) as u128));
+        svg.push_str(" T 550 ");
+        svg.push_str(&u128_to_string(y as u128));
+        svg.push_str("' stroke='#697C5E' stroke-width='");
+        svg.push_str(&u128_to_string((2 + i) as u128));
+        svg.push_str("' fill='none' opacity='0.2'/>");
+    }
 
-    // Natural corner accent (branch-like)
-    svg.push_str("<path d='M 30 30 Q 35 50 30 70' stroke='#4E6C60' stroke-width='1.5' opacity='0.2' fill='none'/>");
-    svg.push_str("<circle cx='30' cy='45' r='3' fill='#99AA76' opacity='0.2'/>");
+    // Leaf-inspired elements - many leaves, varying positions and sizes
+    let leaf_count = (get_param_u8(seed, 10) % 5) + 4;
+    for i in 0..leaf_count {
+        let lx = (get_param_u16(seed, 11 + i as usize * 5) % 500) + 50;
+        let ly = (get_param_u16(seed, 12 + i as usize * 5) % 300) + 50;
+        let rx = (get_param_u16(seed, 13 + i as usize * 5) % 35) + 15;
+        let ry = (get_param_u16(seed, 14 + i as usize * 5) % 25) + 8;
+        let rotation = (get_param_u16(seed, 15 + i as usize * 5) % 360);
 
-    // Eco badge (small leaf icon)
-    svg.push_str("<path d='M 560 350 Q 565 355 570 350 Q 565 345 560 350' fill='#507b00' opacity='0.15'/>");
+        let color = if i % 2 == 0 { "#99AA76" } else { "#697C5E" };
+        let opacity = if i % 2 == 0 { "0.1" } else { "0.12" };
+
+        svg.push_str("<ellipse cx='");
+        svg.push_str(&u128_to_string(lx as u128));
+        svg.push_str("' cy='");
+        svg.push_str(&u128_to_string(ly as u128));
+        svg.push_str("' rx='");
+        svg.push_str(&u128_to_string(rx as u128));
+        svg.push_str("' ry='");
+        svg.push_str(&u128_to_string(ry as u128));
+        svg.push_str("' fill='");
+        svg.push_str(color);
+        svg.push_str("' opacity='");
+        svg.push_str(opacity);
+        svg.push_str("' transform='rotate(");
+        svg.push_str(&u128_to_string(rotation as u128));
+        svg.push_str(" ");
+        svg.push_str(&u128_to_string(lx as u128));
+        svg.push_str(" ");
+        svg.push_str(&u128_to_string(ly as u128));
+        svg.push_str(")'/>");
+    }
 
     svg
 }
 
-fn generate_cyberpunk_art(_seed: &[u8; 32], _value: u128) -> String {
+fn generate_cyberpunk_art(seed: &[u8; 32], _value: u128) -> String {
     let mut svg = String::new();
 
     // Technical/Digital fintech style - dark with neon accents, professional
@@ -514,7 +600,17 @@ fn generate_cyberpunk_art(_seed: &[u8; 32], _value: u128) -> String {
 
     // Glassmorphism panel (frosted glass effect)
     svg.push_str("<rect x='40' y='40' width='520' height='320' fill='#1a1a2e' opacity='0.6' rx='8'/>");
-    svg.push_str("<rect x='40' y='40' width='520' height='320' fill='none' stroke='#00D9FF' stroke-width='1' opacity='0.3' rx='8'/>");
+
+    // Choose neon color based on seed
+    let neon_color = match get_param_u8(seed, 0) % 3 {
+        0 => "#00D9FF", // Cyan
+        1 => "#8338EC", // Purple
+        _ => "#FF006E", // Pink
+    };
+
+    svg.push_str("<rect x='40' y='40' width='520' height='320' fill='none' stroke='");
+    svg.push_str(neon_color);
+    svg.push_str("' stroke-width='1' opacity='0.3' rx='8'/>");
 
     // Geometric grid pattern (circuit board inspired)
     svg.push_str("<defs><pattern id='circuit' width='40' height='40' patternUnits='userSpaceOnUse'>");
@@ -522,9 +618,33 @@ fn generate_cyberpunk_art(_seed: &[u8; 32], _value: u128) -> String {
     svg.push_str("</pattern></defs>");
     svg.push_str("<rect width='600' height='400' fill='url(#circuit)'/>");
 
-    // Neon accent lines (tech aesthetic)
-    svg.push_str("<line x1='60' y1='60' x2='300' y2='60' stroke='#00D9FF' stroke-width='2' opacity='0.6'/>");
-    svg.push_str("<line x1='60' y1='65' x2='200' y2='65' stroke='#8338EC' stroke-width='1' opacity='0.4'/>");
+    // Multiple neon accent lines - positions and lengths vary dramatically
+    let line_count = (get_param_u8(seed, 1) % 4) + 3;
+    for i in 0..line_count {
+        let x = (get_param_u16(seed, 2 + i as usize * 3) % 500) + 60;
+        let y = (get_param_u16(seed, 3 + i as usize * 3) % 250) + 60;
+        let len = (get_param_u16(seed, 4 + i as usize * 3) % 300) + 100;
+
+        let line_color = match i % 3 {
+            0 => "#00D9FF",
+            1 => "#8338EC",
+            _ => "#FF006E",
+        };
+
+        svg.push_str("<line x1='");
+        svg.push_str(&u128_to_string(x as u128));
+        svg.push_str("' y1='");
+        svg.push_str(&u128_to_string(y as u128));
+        svg.push_str("' x2='");
+        svg.push_str(&u128_to_string((x + len) as u128));
+        svg.push_str("' y2='");
+        svg.push_str(&u128_to_string(y as u128));
+        svg.push_str("' stroke='");
+        svg.push_str(line_color);
+        svg.push_str("' stroke-width='");
+        svg.push_str(&u128_to_string((i % 2 + 1) as u128));
+        svg.push_str("' opacity='0.5'/>");
+    }
 
     // Digital corner brackets (HUD style)
     svg.push_str("<path d='M 40 60 L 40 40 L 60 40' stroke='#00D9FF' stroke-width='2' opacity='0.5' fill='none'/>");
@@ -532,19 +652,47 @@ fn generate_cyberpunk_art(_seed: &[u8; 32], _value: u128) -> String {
     svg.push_str("<path d='M 40 340 L 40 360 L 60 360' stroke='#00D9FF' stroke-width='2' opacity='0.5' fill='none'/>");
     svg.push_str("<path d='M 560 340 L 560 360 L 540 360' stroke='#00D9FF' stroke-width='2' opacity='0.5' fill='none'/>");
 
-    // Blockchain/encryption indicator (hexagon)
-    svg.push_str("<path d='M 520 100 L 540 110 L 540 130 L 520 140 L 500 130 L 500 110 Z' fill='none' stroke='#FF006E' stroke-width='1.5' opacity='0.4'/>");
-    svg.push_str("<circle cx='520' cy='120' r='3' fill='#FF006E' opacity='0.6'/>");
+    // Multiple blockchain hexagons - positions vary widely
+    let hex_count = (get_param_u8(seed, 20) % 3) + 2;
+    for i in 0..hex_count {
+        let hex_x = (get_param_u16(seed, 21 + i as usize * 3) % 450) + 100;
+        let hex_y = (get_param_u16(seed, 22 + i as usize * 3) % 250) + 70;
+        let s = (get_param_u16(seed, 23 + i as usize * 3) % 15) + 12;
 
-    // Data stream lines (subtle animation effect)
-    svg.push_str("<line x1='60' y1='100' x2='540' y2='100' stroke='#8338EC' stroke-width='0.5' opacity='0.2' stroke-dasharray='4,8'/>");
-    svg.push_str("<line x1='60' y1='150' x2='540' y2='150' stroke='#00D9FF' stroke-width='0.5' opacity='0.15' stroke-dasharray='8,4'/>");
+        svg.push_str("<path d='M ");
+        svg.push_str(&u128_to_string(hex_x as u128));
+        svg.push_str(" ");
+        svg.push_str(&u128_to_string(hex_y as u128));
+        svg.push_str(" L ");
+        svg.push_str(&u128_to_string((hex_x + s) as u128));
+        svg.push_str(" ");
+        svg.push_str(&u128_to_string((hex_y + s/2) as u128));
+        svg.push_str(" L ");
+        svg.push_str(&u128_to_string((hex_x + s) as u128));
+        svg.push_str(" ");
+        svg.push_str(&u128_to_string((hex_y + s*2) as u128));
+        svg.push_str(" L ");
+        svg.push_str(&u128_to_string(hex_x as u128));
+        svg.push_str(" ");
+        svg.push_str(&u128_to_string((hex_y + s*2 + s/2) as u128));
+        svg.push_str(" L ");
+        let safe_x = if hex_x > s { hex_x - s } else { 50 };
+        svg.push_str(&u128_to_string(safe_x as u128));
+        svg.push_str(" ");
+        svg.push_str(&u128_to_string((hex_y + s*2) as u128));
+        svg.push_str(" L ");
+        let safe_x = if hex_x > s { hex_x - s } else { 50 };
+        svg.push_str(&u128_to_string(safe_x as u128));
+        svg.push_str(" ");
+        svg.push_str(&u128_to_string((hex_y + s/2) as u128));
+        svg.push_str(" Z' fill='none' stroke='#FF006E' stroke-width='1.5' opacity='0.4'/>");
+    }
 
     svg
 }
 
-fn generate_receipt_svg(receipt_id: u32, from: &[u8; 20], to: &[u8; 20], value: u128, timestamp: u64, style: u8, block_number: u64) -> String {
-    let seed = generate_seed(from, to, value, timestamp);
+fn generate_receipt_svg(receipt_id: u32, from: &[u8; 20], to: &[u8; 20], value: u128, timestamp: u64, style: u8, block_number: u64, balance: u128) -> String {
+    let seed = generate_seed(from, to, value, timestamp, balance, receipt_id, block_number);
 
     // Pre-allocate large capacity to avoid reallocations
     let mut svg = String::with_capacity(20000);
@@ -689,6 +837,14 @@ fn send_with_receipt(recipient: [u8; 20], style: u8) -> u32 {
     let block_number = u64::from_le_bytes(block_number_u64_bytes);
     save_u64(&get_receipt_block_key(receipt_id), block_number);
 
+    // Store sender's balance (post-transfer) for seed generation
+    let mut balance_bytes = [0u8; 32];
+    api::balance(&mut balance_bytes);
+    let mut balance_u128_bytes = [0u8; 16];
+    balance_u128_bytes.copy_from_slice(&balance_bytes[0..16]);
+    let sender_balance = u128::from_le_bytes(balance_u128_bytes);
+    save_u128(&get_receipt_balance_key(receipt_id), sender_balance);
+
     save_u32(&get_receipt_count_key(), receipt_id + 1);
 
     // Emit event for UI tracking
@@ -715,8 +871,9 @@ fn get_receipt(receipt_id: u32) -> String {
     let timestamp = get_u64(&get_receipt_timestamp_key(receipt_id));
     let style = get_u8(&get_receipt_style_key(receipt_id));
     let block_number = get_u64(&get_receipt_block_key(receipt_id));
+    let balance = get_u128(&get_receipt_balance_key(receipt_id));
 
-    generate_receipt_svg(receipt_id, &from, &to, value, timestamp, style, block_number)
+    generate_receipt_svg(receipt_id, &from, &to, value, timestamp, style, block_number, balance)
 }
 
 fn get_receipt_count() -> u32 {
